@@ -1,0 +1,199 @@
+/**
+===============================
+🗄️ DATABASE SCHEMA (PostgreSQL)
+===============================
+
+CREATE TABLE users (
+  id UUID PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  avatar_url TEXT,
+  department TEXT,
+  role TEXT DEFAULT 'user'
+);
+
+CREATE TABLE kudos (
+  id UUID PRIMARY KEY,
+  sender_id UUID REFERENCES users(id),
+  recipient_id UUID REFERENCES users(id),
+  message VARCHAR(280) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  is_visible BOOLEAN DEFAULT TRUE
+);
+
+===============================
+*/
+
+const express = require("express");
+const { Pool } = require("pg");
+const { v4: uuidv4 } = require("uuid");
+const app = express();
+
+app.use(express.json());
+
+/* =======================
+   DATABASE CONNECTION
+======================= */
+const db = new Pool({
+  user: "postgres",
+  host: "localhost",
+  database: "kudos",
+  password: "password",
+  port: 5432,
+});
+
+/* =======================
+   API ROUTES
+======================= */
+
+// CREATE KUDOS
+app.post("/api/kudos", async (req, res) => {
+  const { sender_id, recipient_id, message } = req.body;
+
+  if (sender_id === recipient_id) {
+    return res.status(400).json({ error: "Cannot send kudos to yourself" });
+  }
+
+  const id = uuidv4();
+
+  await db.query(
+    "INSERT INTO kudos (id, sender_id, recipient_id, message) VALUES ($1,$2,$3,$4)",
+    [id, sender_id, recipient_id, message]
+  );
+
+  res.json({ id, status: "success" });
+});
+
+// GET FEED (VISIBLE ONLY)
+app.get("/api/kudos", async (req, res) => {
+  const result = await db.query(`
+    SELECT k.*, 
+           s.name AS sender_name,
+           r.name AS recipient_name
+    FROM kudos k
+    JOIN users s ON k.sender_id = s.id
+    JOIN users r ON k.recipient_id = r.id
+    WHERE k.is_visible = TRUE
+    ORDER BY k.created_at DESC
+    LIMIT 50
+  `);
+
+  res.json(result.rows);
+});
+
+// ADMIN HIDE
+app.patch("/api/admin/kudos/:id/hide", async (req, res) => {
+  await db.query(
+    "UPDATE kudos SET is_visible = FALSE WHERE id = $1",
+    [req.params.id]
+  );
+  res.json({ status: "hidden" });
+});
+
+// ADMIN RESTORE
+app.patch("/api/admin/kudos/:id/restore", async (req, res) => {
+  await db.query(
+    "UPDATE kudos SET is_visible = TRUE WHERE id = $1",
+    [req.params.id]
+  );
+  res.json({ status: "restored" });
+});
+
+/* =======================
+   FRONTEND (REACT UI)
+   Served from same server
+======================= */
+
+app.get("/", (req, res) => {
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Kudos System</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: Arial; margin: 20px; }
+    .card { border: 1px solid #ccc; padding: 10px; margin: 10px 0; }
+  </style>
+</head>
+
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+
+function App() {
+  const [kudos, setKudos] = React.useState([]);
+  const [message, setMessage] = React.useState("");
+
+  async function load() {
+    const res = await fetch("/api/kudos");
+    setKudos(await res.json());
+  }
+
+  React.useEffect(() => {
+    load();
+  }, []);
+
+  async function sendKudos() {
+    await fetch("/api/kudos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sender_id: "1",
+        recipient_id: "2",
+        message
+      })
+    });
+
+    setMessage("");
+    load();
+  }
+
+  return (
+    <div>
+      <h1>🌟 Employee Kudos System</h1>
+
+      <div>
+        <h3>Give Kudos</h3>
+        <textarea
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          maxLength={280}
+        />
+        <br />
+        <button onClick={sendKudos}>Send</button>
+      </div>
+
+      <hr />
+
+      <h3>Recent Kudos</h3>
+
+      {kudos.map(k => (
+        <div className="card" key={k.id}>
+          <b>{k.sender_name}</b> → <b>{k.recipient_name}</b>
+          <p>{k.message}</p>
+          <small>{k.created_at}</small>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
+</script>
+</body>
+</html>
+  `);
+});
+
+/* =======================
+   START SERVER
+======================= */
+
+app.listen(3000, () => {
+  console.log("🚀 Kudos system running on http://localhost:3000");
+});
